@@ -378,3 +378,52 @@ enum Steering {
         return (v * sin(to), v * cos(to))
     }
 }
+
+/// Lokales DWD-Raster. Gültigkeit und Ausgabezeit sind getrennte Zeitpunkte.
+struct LocalRadar {
+    let time: Date
+    let issued: Date
+    let image: CGImage
+    let corners: [CLLocationCoordinate2D]
+    let arrows: [(CGPoint, CGPoint)]
+
+    static func make(_ data: RadarData) -> [LocalRadar] {
+        guard data.frameCorners != nil else { return [] }
+        return data.frames.enumerated().compactMap { i, frame in
+            let rows = frame.grid
+            guard let w = rows.first?.count, w > 0, rows.allSatisfy({ $0.count == w }),
+                  let issued = frame.issued else { return nil }
+            var pixels = [UInt8]()
+            pixels.reserveCapacity(w * rows.count * 4)
+            for row in rows {
+                for value in row {
+                    let color: [UInt8]
+                    switch value {
+                    case ..<0: color = [140,140,140,120]
+                    case 0: color = [0,0,0,0]
+                    case 1...3: color = [140,210,245,180]
+                    case 4...16: color = [40,150,235,215]
+                    case 17...49: color = [15,70,180,235]
+                    case 50...124: color = [255,200,60,245]
+                    case 125...249: color = [230,50,40,255]
+                    default: color = [240,60,200,255]
+                    }
+                    pixels += color
+                }
+            }
+            guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+                  let image = CGImage(width: w, height: rows.count, bitsPerComponent: 8, bitsPerPixel: 32,
+                    bytesPerRow: w*4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
+            var arrows: [(CGPoint, CGPoint)] = []
+            if i+2 < data.frames.count {
+                let next = data.frames[i+2]
+                if next.time.timeIntervalSince(frame.time) == 600 {
+                    arrows = Rain.tracks(rows, next.grid)
+                }
+            }
+            return LocalRadar(time: frame.time, issued: issued, image: image, corners: data.corners, arrows: arrows)
+        }
+    }
+}

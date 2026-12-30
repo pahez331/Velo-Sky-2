@@ -176,7 +176,10 @@ final class WeatherStore: ObservableObject {
     /// Regenradar Europa (RainViewer, letzte 2 h) für Karte und Vorschau
     @Published var rainMosaic: RainMosaic?
     private var rainLoaded: Date?
-    private var rainLoading = false
+    @Published var radarHistory = RadarHistory()
+    @Published var localRadar: [LocalRadar] = []
+    private var rainRequest: UUID?
+    private var pendingRefresh = false
     /// Neuestes Satellitenbild für die kleine Karte
     @Published var miniCloud: CloudFrame?
     @Published var miniCloudRect: MKMapRect?
@@ -238,7 +241,13 @@ final class WeatherStore: ObservableObject {
 
     /// Ort wählen: leer = aktueller Standort
     func select(_ id: String) async {
+        rainRequest = nil
+        rainLoaded = nil
+        rainMosaic = nil
+        localRadar = []
+        radar = nil
         selectedPlace = id
+        if loading { pendingRefresh = true; return }
         await refresh()
     }
 
@@ -257,8 +266,15 @@ final class WeatherStore: ObservableObject {
     func refresh() async {
         guard !loading else { return }
         loading = true
-        defer { loading = false }
+        defer {
+            loading = false
+            if pendingRefresh {
+                pendingRefresh = false
+                Task { await refresh() }
+            }
+        }
         await locate()
+        guard !pendingRefresh else { return }
         let lat = coordinate.latitude, lon = coordinate.longitude
 
         async let fc = try? DWD.forecast(lat: lat, lon: lon)
@@ -275,6 +291,21 @@ final class WeatherStore: ObservableObject {
         let w = await al
         let e = await ec
         let r = await rd
+        guard !pendingRefresh else { return }
+        let rendered = await Task.detached(priority: .userInitiated) {
+            r.map(LocalRadar.make) ?? []
+        }.value
+        guard !pendingRefresh else { return }
+        if let r {
+            let key = "radar.history.v1"
+            var history = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(RadarHistory.self, from: $0) } ?? RadarHistory()
+            let site = String(format: "%.2f,%.2f", lat, lon)
+            history.record(site: site, data: r, now: Date())
+            radarHistory = history
+            UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: key)
+        }
+        localRadar = rendered
+        radar = r
 
         var miss: [String] = []
         if c == nil { miss.append("Messwerte") }
@@ -299,9 +330,10 @@ final class WeatherStore: ObservableObject {
         ecmwf = e
         let lastMosmix = f.hours.last?.time ?? Date()
         trendHours = e.filter { $0.time > lastMosmix }
-        radar = r
         // Stündliche Werte der ersten Stunden an das Radar angleichen → passt zum Regenbalken-Diagramm
-        hours = Blend.apply(f.hours, nowcast: r?.nowcast ?? [])
+        let models = [await mIcon, await mCH, await mFR]
+        guard !pendingRefresh else { return }
+        hours = Blend.apply(f.hours, nowcast: r?.nowcast ?? [], models: [models[0], e])
         lastUpdate = Date()
         dataTime = Date()
 
@@ -310,12 +342,11 @@ final class WeatherStore: ObservableObject {
         analysis = Analyst.analyze(hours: hours, ecmwf: e, nowcast: nowcast, days: days)
 
         // Anbieter-Vergleich: DWD (mit Radar abgeglichen) + drei Nachbarmodelle + ECMWF
-        let models = [await mIcon, await mCH, await mFR]
         var series: [ProviderSeries] = []
         for (i, entry) in ProviderSeries.catalog.enumerated() {
             let hs: [HourPoint]
             switch entry.id {
-            case "dwd": hs = hours.filter { $0.source != .observed }
+            case "dwd": hs = Blend.apply(f.hours, nowcast: nowcast).filter { $0.source != .observed }
             case "ec": hs = e
             default: hs = models[i - 1]
             }
@@ -341,34 +372,40 @@ final class WeatherStore: ObservableObject {
         async let mc = miniCloudFrame(mr)
         stations = await DWD.stationTemps(lat: lat, lon: lon)
         if let m = await mc { miniCloud = m; miniCloudRect = mr }
-        await loadRain(force: true)
+        if localRadar.isEmpty || rainMosaic != nil { await loadRain(force: true) }
         if mapLoaded != nil { mapLoaded = nil; await loadMapIfNeeded() }
     }
 
     /// Regenradar Europa (RainViewer) – höchstens alle 5 Min. neu
     func loadRain(force: Bool = false) async {
         if !force, let t = rainLoaded, Date().timeIntervalSince(t) < 5 * 60 { return }
-        guard !rainLoading else { return }
-        rainLoading = true
-        defer { rainLoading = false }
-        let c = coordinate, w = current?.wind ?? 14, d = current?.windDir ?? 235, nc = nowcast
+        guard rainRequest == nil || force else { return }
+        let request = UUID()
+        rainRequest = request
+        defer { if rainRequest == request { rainRequest = nil } }
+        let c = coordinate, w = current?.wind ?? 0, d = current?.windDir ?? 235, nc = nowcast
         let m = await Task.detached(priority: .userInitiated) { () -> RainMosaic? in
             async let st = Steering.load(lat: c.latitude, lon: c.longitude)
             guard let idx = await RainViewer.load() else { return nil }
             return await RainMosaic.load(idx, around: c, windKmh: w, windFrom: d, steering: await st, nowcast: nc)
         }.value
+        guard rainRequest == request, c.latitude == coordinate.latitude, c.longitude == coordinate.longitude else { return }
         if let m { rainMosaic = m; rainLoaded = Date(); issues.removeAll { $0 == "Radar Europa" }; RainViewer.saveMotion(east: m.east, north: m.north) }
         else if rainMosaic == nil, !issues.contains("Radar Europa") { issues.append("Radar Europa") }
     }
 
     /// Satellitenbilder Europa und Großwetterlage erst laden, wenn die Karte geöffnet wird
+    private func loadFallbackIfNeeded() async {
+        if localRadar.isEmpty { await loadRain() }
+    }
+
     func loadMapIfNeeded() async {
         if let t = mapLoaded, Date().timeIntervalSince(t) < 5 * 60 { return }
         guard !mapLoading else { return }
         mapLoading = true
         defer { mapLoading = false }
         let eu = Satellite.europe
-        async let rain: Void = loadRain()
+        async let rain: Void = loadFallbackIfNeeded()
         async let cl = cloudFrames(eu)
         async let fd = SynopticField.load()
         let frames = await cl

@@ -52,6 +52,9 @@ final class RainLayerView: UIView {
     var detailRect: MKMapRect = .null
     private var items: [RainLayer] = []
     private var offsets: [(x: Double, y: Double)] = []
+    var local: LocalRadar?
+    private let raster = CALayer()
+    private let vectors = CAShapeLayer()
     private var slots: [CALayer] = []
     private var tiles: [[String: CALayer]] = [[:], [:]]
     private var images: [[String: CGImage]] = [[:], [:]]
@@ -68,6 +71,19 @@ final class RainLayerView: UIView {
             layer.addSublayer(c)
             slots.append(c)
         }
+        raster.anchorPoint = .zero
+        raster.bounds = CGRect(x: 0,y: 0,width: 1,height: 1)
+        raster.borderColor = UIColor.systemTeal.cgColor
+        raster.opacity = 0.85
+        layer.addSublayer(raster)
+        vectors.strokeColor = UIColor.white.cgColor
+        vectors.fillColor = nil
+        vectors.shadowColor = UIColor.black.cgColor
+        vectors.shadowOpacity = 1
+        vectors.shadowRadius = 2
+        vectors.shadowOffset = .zero
+        vectors.lineWidth = 2
+        layer.addSublayer(vectors)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -105,6 +121,32 @@ final class RainLayerView: UIView {
         guard let map, window != nil || superview != nil else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        raster.isHidden = local == nil
+        vectors.isHidden = local == nil
+        if let frame = local {
+            let origin = map.convert(frame.corners[0], toPointTo: self)
+            let right = map.convert(frame.corners[3], toPointTo: self)
+            let bottom = map.convert(frame.corners[1], toPointTo: self)
+            let matrix = CGAffineTransform(a: right.x-origin.x, b: right.y-origin.y,
+                                           c: bottom.x-origin.x, d: bottom.y-origin.y, tx: 0, ty: 0)
+            raster.position = origin
+            raster.setAffineTransform(matrix)
+            raster.borderWidth = 1/max(1,abs(matrix.a))
+            raster.contents = frame.image
+            let path = UIBezierPath()
+            for (p,q) in frame.arrows {
+                let a = p.applying(matrix), b = q.applying(matrix)
+                guard hypot(b.x-a.x,b.y-a.y) > 10 else { continue }
+                path.move(to: a); path.addLine(to: b)
+                let angle = atan2(b.y-a.y,b.x-a.x)
+                for delta: CGFloat in [-0.55,0.55] {
+                    path.move(to: b)
+                    path.addLine(to: CGPoint(x: b.x-6*cos(angle+delta),y: b.y-6*sin(angle+delta)))
+                }
+            }
+            vectors.position = origin
+            vectors.path = path.cgPath
+        }
         for s in 0..<2 {
             let c = slots[s]
             c.frame = bounds
@@ -165,6 +207,7 @@ struct RadarMap: UIViewRepresentable {
     var rainLayers: [RainLayer] = []
     /// Verschiebung je Ebene (gleiche Reihenfolge wie rainLayers)
     var rainOffsets: [(x: Double, y: Double)] = []
+    var local: LocalRadar? = nil
     var interactive = true
     var recenter = 0
 
@@ -205,9 +248,10 @@ struct RadarMap: UIViewRepresentable {
         c.cloudRenderer?.offset = cloudOffset
         // Regenradar als GPU-Ebenen über der Karte: Bilder werden nur verschoben/überblendet, nie neu gerastert → flüssig
         if let rv = c.rainView {
+            rv.local = local
             rv.coarseRect = mosaicRect ?? .null
             rv.detailRect = detailRect ?? .null
-            rv.show(rainLayers, offsets: rainOffsets)
+            rv.show(local == nil ? rainLayers : [], offsets: rainOffsets)
         }
 
         if centers != c.centers {
@@ -307,15 +351,26 @@ struct MapTab: View {
     private static let fps = 24.0
     private let tick = Timer.publish(every: 1 / MapTab.fps, on: .main, in: .common).autoconnect()
 
+    @State private var europe = false
+    @State private var clock = Date()
+    private var localMode: Bool { !europe && !store.localRadar.isEmpty }
     private var mosaic: RainMosaic? { store.rainMosaic }
 
-    /// Zeitachse: Radarbilder der letzten 2 h, danach 2 h Prognose (10-Min.-Schritte)
+    /// Lokale Gültigkeitszeiten oder Zeitachse für Europa.
     private var times: [Date] {
-        guard let m = mosaic, let last = m.frames.last else { return [Date()] }
+        if localMode { return store.localRadar.map(\.time) }
+        guard let m = mosaic, let last = m.frames.last else { return [clock] }
         return m.frames.map(\.time) + (1...12).map { last.time.addingTimeInterval(Double($0) * 600) }
     }
-    /// letztes echtes Radarbild = „Jetzt“
-    private var nowIndex: Int { max(0, (mosaic?.frames.count ?? 1) - 1) }
+    private var nowIndex: Int {
+        let ts = times
+        return ts.indices.min { abs(ts[$0].timeIntervalSince(clock)) < abs(ts[$1].timeIntervalSince(clock)) } ?? 0
+    }
+
+    private var selected: LocalRadar? {
+        guard localMode else { return nil }
+        return store.localRadar[min(store.localRadar.count-1,max(0,Int(pos.rounded())))]
+    }
 
     private func time(at p: Double, _ ts: [Date]) -> Date {
         guard ts.count > 1 else { return ts.first ?? Date() }
@@ -325,21 +380,28 @@ struct MapTab: View {
 
     var body: some View {
         let ts = times
-        let t = time(at: pos, ts)
+        let t = selected?.time ?? time(at: pos, ts)
         let rain = rainState(pos, ts)
+        let prediction = selected.map { $0.time > $0.issued } ?? rain.future
         ZStack(alignment: .top) {
-            RadarMap(center: store.coordinate, span: 9,
+            RadarMap(center: store.coordinate, span: localMode ? 0.75 : 9,
                      showClouds: clouds, cloudRect: store.cloudRect, cloudImage: cloudImage(t),
                      centers: store.synoptic?.centers(at: t) ?? [],
                      mosaicRect: mosaic?.rect, detailRect: mosaic?.detailRect,
                      rainLayers: rain.layers, rainOffsets: rain.offsets,
-                     recenter: recenter)
+                     local: selected, recenter: recenter)
                 .ignoresSafeArea()
 
             HStack(alignment: .top) {
-                timePill(t, future: rain.future)
+                timePill(t, future: prediction)
                 Spacer()
                 VStack(spacing: 0) {
+                    if !store.localRadar.isEmpty {
+                        mapButton(europe ? "scope" : "globe.europe.africa", label: europe ? "Lokales Radar" : "Europa") {
+                            europe.toggle()
+                            if europe { Task { await store.loadRain() } }
+                        }
+                    }
                     mapButton(clouds ? "cloud.fill" : "cloud", label: "Satellitenwolken") { clouds.toggle(); Task { await store.loadMapIfNeeded() } }
                     Divider().frame(width: 30).overlay(Color.white.opacity(0.2))
                     mapButton("location", label: "Zu meinem Ort") { recenter += 1 }
@@ -349,13 +411,21 @@ struct MapTab: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
-            VStack { Spacer(); panel(ts, t: t, future: rain.future) }
+            VStack { Spacer(); panel(ts, t: t, future: prediction) }
                 .padding(.horizontal, 14).padding(.bottom, 10)
         }
-        .onReceive(tick) { _ in advance(ts) }
-        .onChange(of: ts.count) { _, n in pos = min(pos, Double(max(0, n - 1))) }
-        .onAppear { if !started { pos = 0; started = true; playing = !store.lowPower } }
+        .onReceive(tick) { date in if date.timeIntervalSince(clock) >= 30 { clock = date }; advance(ts) }
+        .onChange(of: ts.first) { _, _ in pos = Double(nowIndex) }
+        .onChange(of: localMode) { _, _ in recenter += 1; pos = Double(nowIndex) }
+        .onAppear { if !started { pos = Double(nowIndex); started = true; playing = false } }
         .task { await store.loadMapIfNeeded() }
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 300_000_000_000) } catch { return }
+                await store.refresh()
+                if europe { await store.loadRain() }
+            }
+        }
     }
 
     /// Abspielen: ~2,2 Bilder/s (2× = 4,4), kurzer Halt bei „Jetzt“ und am Ende
@@ -371,7 +441,7 @@ struct MapTab: View {
     /// Vergangenheit: Bild i wandert um f·Δ vorwärts, Bild i+1 kommt von −(1−f)·Δ, beide überblendet.
     /// Zukunft: jüngstes Bild läuft mit derselben Geschwindigkeit weiter.
     private func rainState(_ p: Double, _ ts: [Date]) -> (layers: [RainLayer], offsets: [(x: Double, y: Double)], future: Bool) {
-        guard let m = mosaic, let last = m.frames.last else { return ([], [], false) }
+        guard !localMode, let m = mosaic, let last = m.frames.last else { return ([], [], false) }
         let n = m.frames.count
         let c = store.coordinate
         if p < Double(n - 1) {
@@ -427,8 +497,46 @@ struct MapTab: View {
         .accessibilityLabel("Farbskala von Niesel bis extremer Regen")
     }
 
+    private var outlook: String {
+        let points = store.nowcast.filter { $0.time >= clock.addingTimeInterval(-150) }
+        guard let first = points.first, first.time.timeIntervalSince(clock) <= 300 else { return "Am Ort fehlen aktuelle Radardaten" }
+        var end = first.time
+        for p in points {
+            if p.time.timeIntervalSince(end) > 301 { break }
+            end = p.time
+        }
+        let sequence = points.filter { $0.time <= end }
+        guard let w = RainWindow.from(sequence) else { return "Am Ort trocken bis etwa " + Fmt.hm.string(from: end) }
+        let start = w.ongoing ? "Regen jetzt" : "Trocken bis ca. " + Fmt.hm.string(from: w.start) + ", dann Regen"
+        let until = w.end.map { " bis ca. " + Fmt.hm.string(from: $0) } ?? " · Ende offen"
+        return start + until + String(format: " · Spitze %.1f mm/h", w.peak)
+    }
+
+    private func quality(_ t: Date) -> String {
+        guard let issued = store.localRadar.map(\.issued).max(), localMode else {
+            guard let m = mosaic, let last = m.frames.last else { return "Keine Radarbilder" }
+            let gaps = last.tiles.count < RainViewer.rows * RainViewer.cols ? " · Lücken" : ""
+            return "Europa · Stand " + Fmt.hm.string(from: last.time) + " · " + m.motionSource + gaps
+        }
+        let age = max(0,Int(clock.timeIntervalSince(issued)/60))
+        let lead = t.timeIntervalSince(issued)/60
+        let agreement = store.consensus?.hours.first { $0.time <= t && t.timeIntervalSince($0.time) < 3600 }
+        let split = agreement.map { $0.rainy > 0 && $0.rainy < $0.n } ?? false
+        let label = age > 15 ? "veraltet" : lead <= 0 ? "Messung" : lead > 60 || split ? "unsicher" : "Kurzfristprognose"
+        return "DWD · Stand vor \(age) Min. · " + label + (split ? " · Modelle uneinig" : "")
+    }
+
     private func panel(_ ts: [Date], t: Date, future: Bool) -> some View {
         VStack(spacing: 10) {
+            VStack(spacing: 3) {
+                Text(outlook).font(.subheadline.weight(.semibold))
+                if let frame = selected, frame.time > frame.issued,
+                   let point = store.nowcast.first(where: { $0.time == frame.time }),
+                   let rate = store.radarHistory.rate(lead: frame.time.timeIntervalSince(frame.issued), wet: point.mmPerHour >= Rain.limit) {
+                    Text(rate).font(.caption)
+                }
+                Text(quality(t)).font(.caption).foregroundStyle(Theme.dim)
+            }.multilineTextAlignment(.center)
             HStack(spacing: 10) {
                 Button {
                     if !playing && pos >= Double(ts.count - 1) { pos = 0 }
@@ -441,7 +549,7 @@ struct MapTab: View {
                 .accessibilityLabel(playing ? "Anhalten" : "Abspielen")
                 VStack(alignment: .leading, spacing: 1) {
                     Text(relative(t)).font(.system(size: 20, weight: .semibold)).monospacedDigit().lineLimit(1)
-                    Text(future ? "Vorhersage" : "Radar").font(.system(size: 12)).foregroundStyle(Theme.dim).lineLimit(1)
+                    Text(localMode ? (future ? "DWD-Prognose" : "DWD-Messung") : (future ? "Zugschätzung" : "Europa")).font(.system(size: 12)).foregroundStyle(Theme.dim).lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 Button { fast.toggle() } label: {
@@ -471,7 +579,7 @@ struct MapTab: View {
 
     /// „vor 40 Min.“ / „Jetzt“ / „in 1 h 10 Min.“ – wie in Radar-Apps
     private func relative(_ t: Date) -> String {
-        guard let last = mosaic?.frames.last?.time else { return Fmt.hm.string(from: t) }
+        let last = clock
         let m = Int((t.timeIntervalSince(last) / 60 / 5).rounded()) * 5
         if m == 0 { return "Jetzt" }
         let a = abs(m)
@@ -514,11 +622,11 @@ struct MapTab: View {
             }
             .frame(height: 24)
             HStack {
-                Text("−2 h")
+                Text(Fmt.hm.string(from: ts[0]))
                 Spacer()
-                Text("Jetzt").fontWeight(.semibold).foregroundStyle(Theme.accent)
+                Text(Fmt.hm.string(from: clock)).fontWeight(.semibold).foregroundStyle(Theme.accent)
                 Spacer()
-                Text("+2 h")
+                Text(Fmt.hm.string(from: ts[ts.count-1]))
             }
             .font(.system(size: 12)).foregroundStyle(Theme.text2)
         }

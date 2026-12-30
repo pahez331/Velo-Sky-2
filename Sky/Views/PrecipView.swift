@@ -117,7 +117,7 @@ struct PrecipView: View {
                          mosaicRect: m?.rect, detailRect: m?.detailRect,
                          rainLayers: (m != nil && last != nil) ? [m!.layer(last!)] : [],
                          rainOffsets: [miniOffset(m, last)],
-                         interactive: false)
+                         local: store.localRadar.min { abs($0.time.timeIntervalSinceNow) < abs($1.time.timeIntervalSinceNow) }, interactive: false)
                     .allowsHitTesting(false)
                 HStack(spacing: 6) {
                     Image(systemName: "map.fill")

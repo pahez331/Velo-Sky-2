@@ -156,8 +156,32 @@ struct ComboProvider: TimelineProvider {
         let (lat, lon, _) = WidgetData.location()
         let size = radarSize(context)
         let center = CLLocationCoordinate2D(latitude: lat, longitude: lon)
-        guard let idx = await RainViewer.load(), let last = idx.past.last,
-              let snap = await snapshot(lat: lat, lon: lon, size: size) else { return [base] }
+        guard let snap = await snapshot(lat: lat, lon: lon, size: size) else { return [base] }
+        if let data = try? await DWD.radar(lat: lat, lon: lon, distance: 45_000) {
+            let now = Date()
+            let frames = LocalRadar.make(data)
+            let entries = stride(from: 0, through: 60, by: 15).compactMap { minute -> SkyEntry? in
+                let t = now.addingTimeInterval(Double(minute)*60)
+                guard let frame = frames.min(by: { abs($0.time.timeIntervalSince(t)) < abs($1.time.timeIntervalSince(t)) }),
+                      abs(frame.time.timeIntervalSince(t)) <= 150 else { return nil }
+                let a = snap.point(for: frame.corners[0])
+                let b = snap.point(for: frame.corners[3])
+                let c = snap.point(for: frame.corners[1])
+                var entry = SkyEntry(date: t, days: base.days, place: base.place, threshold: base.threshold, now: base.now, message: base.message)
+                entry.current = base.current
+                entry.nowcast = data.nowcast
+                entry.fetched = base.fetched
+                entry.radarTime = frame.time
+                entry.radar = UIGraphicsImageRenderer(size: snap.image.size).image { context in
+                    snap.image.draw(at: .zero)
+                    context.cgContext.concatenate(CGAffineTransform(a: b.x-a.x,b: b.y-a.y,c: c.x-a.x,d: c.y-a.y,tx: a.x,ty: a.y))
+                    UIImage(cgImage: frame.image).draw(in: CGRect(x: 0,y: 0,width: 1,height: 1), blendMode: .normal, alpha: 0.85)
+                }
+                return entry
+            }
+            if let first = entries.first, first.date == now { return entries }
+        }
+        guard let idx = await RainViewer.load(), let last = idx.past.last else { return [base] }
         let z = 7
         let t0 = RainViewer.tile(lat: lat, lon: lon, z: z)
         let tiles = await withTaskGroup(of: (Int, Int, CGImage?).self) { g -> [(x: Int, y: Int, img: CGImage)] in
@@ -169,7 +193,7 @@ struct ComboProvider: TimelineProvider {
             for await (x, y, img) in g { if let img { out.append((x: x, y: y, img: img)) } }
             return out
         }
-        let wind = base.now.map { (max(20, $0.wind * 1.35), ($0.windDir + 180) * .pi / 180) } ?? (20, 55 * .pi / 180)
+        let wind = base.now.map { (max(0, $0.wind * 1.35), ($0.windDir + 180) * .pi / 180) } ?? (0, 55 * .pi / 180)
         let fallback: (east: Double, north: Double) = (wind.0 * sin(wind.1), wind.0 * cos(wind.1))
         let motion = RainViewer.savedMotion() ?? fallback
         let now = Date()

@@ -134,7 +134,7 @@ struct MiniMapTile: View {
                      showClouds: store.miniCloud != nil, cloudRect: store.miniCloudRect, cloudImage: store.miniCloud?.image,
                      stations: store.stations,
                      mosaicRect: m?.rect, detailRect: m?.detailRect, rainLayers: (m != nil && last != nil) ? [m!.layer(last!)] : [], rainOffsets: [off],
-                     interactive: false)
+                     local: store.localRadar.min { abs($0.time.timeIntervalSinceNow) < abs($1.time.timeIntervalSinceNow) }, interactive: false)
             Color.clear.contentShape(Rectangle()).onTapGesture(perform: openMap)
             if let w = store.warnings.first {
                 Button(action: openWarnings) {

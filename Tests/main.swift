@@ -49,6 +49,27 @@ if let kml = MOSMIX.unzipFirst(load("mosmix.kmz")) {
 check(Sun.elevation(lat: 48.14, lon: 11.58, date: Fmt.iso.date(from: "2026-06-21T11:30:00Z")!) > 60, "Sonnenstand Mittag Sommer")
 check(Sun.isNight(lat: 48.14, lon: 11.58, date: Fmt.iso.date(from: "2026-12-23T21:00:00Z")!), "Sonnenstand Nacht Winter")
 
+do {
+    let start = Date(timeIntervalSince1970: 1000000)
+    let target = start.addingTimeInterval(1800)
+    var history = RadarHistory()
+    for issued in [start,start,target,target] {
+        let frame = RadarFrame(time: target, grid: [[5]], issued: issued)
+        history.record(site: "test", data: RadarData(frames: [frame], corners: [], point: nil), now: issued)
+    }
+    check(history.counts["30-true"] == [1,1], "Vorhersage gegen spätere Messung nur einmal zählen")
+}
+check(Rain.skill([true,false], [true,false]) == 1, "Exakter Treffer")
+var fieldA = Array(repeating: Array(repeating: 0, count: 40), count: 40)
+var fieldB = fieldA
+for y in 7...11 {
+    for x in 7...11 {
+        fieldA[y][x] = 8
+        fieldB[y+2][x+3] = 8
+    }
+}
+let arrows = Rain.tracks(fieldA,fieldB)
+check(arrows.count == 1 && abs(arrows[0].1.x-arrows[0].0.x-0.075) < 0.001, "Lokale Zugrichtung")
 check(Rain.skill([true,false], [false,true]) > Rain.skill([true,false], [false,false]), "Schauer mit Zeitversatz")
 let missingRadar = RadarData(frames: [RadarFrame(time: Date(), grid: [[-1]])], corners: [], point: nil)
 check(missingRadar.nowcast.isEmpty, "Fehlendes Raster ist kein Trockenwert")
