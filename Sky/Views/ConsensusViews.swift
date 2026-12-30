@@ -188,7 +188,7 @@ struct ConsensusSheet: View {
                         tableCard(c)
                         rulesCard
                         skillCard(c)
-                        Text("Daten: DWD (Bright Sky), ICON-D2, MeteoSchweiz, Météo-France und ECMWF über Open-Meteo – alle frei, ohne Konto.")
+                        Text("Daten: DWD (Bright Sky), ICON-D2, MeteoSchweiz, Météo-France, KNMI und ECMWF über Open-Meteo – alle frei, ohne Konto.")
                             .font(.system(size: 11)).foregroundStyle(Theme.muted)
                     }
                     .padding(14)

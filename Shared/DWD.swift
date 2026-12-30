@@ -239,6 +239,13 @@ enum DWD {
     private struct Pos: Decodable { let x: Double; let y: Double }
 
     /// distance in Metern um den Ort; Zeitraum: −60 Min. bis +125 Min.
+    static func regionalRadar(lat: Double, lon: Double) async -> RadarData? {
+        if let wide = try? await radar(lat: lat, lon: lon, distance: 120_000),
+           !wide.frames.isEmpty, wide.frameCorners != nil { return wide }
+        guard !Task.isCancelled else { return nil }
+        return try? await radar(lat: lat, lon: lon, distance: 45_000)
+    }
+
     static func radar(lat: Double, lon: Double, distance: Int, packed: Bool = true, keepGrids: Bool = true) async throws -> RadarData {
         let now = Date()
         let data = try await getData("/radar", [

@@ -166,6 +166,7 @@ final class WeatherStore: ObservableObject {
     /// Anbieter-Vergleich (DWD, ICON-D2, MeteoSchweiz, Météo-France, ECMWF)
     @Published var consensus: Consensus?
     @Published var current: CurrentWeather?
+    @Published var regionalRain: [RegionalRain] = []
     @Published var radar: RadarData?                // kleiner Ausschnitt (Übersicht, Kurzfrist)
     @Published var clouds: [CloudFrame] = []
     @Published var cloudRect: MKMapRect?
@@ -244,6 +245,7 @@ final class WeatherStore: ObservableObject {
         rainRequest = nil
         rainLoaded = nil
         rainMosaic = nil
+        regionalRain = []
         localRadar = []
         radar = nil
         selectedPlace = id
@@ -279,7 +281,8 @@ final class WeatherStore: ObservableObject {
 
         async let fc = try? DWD.forecast(lat: lat, lon: lon)
         async let cur = try? DWD.current(lat: lat, lon: lon)
-        async let rd = try? DWD.radar(lat: lat, lon: lon, distance: 45_000)
+        async let regional = RegionalRain.fetch(lat: lat, lon: lon)
+        async let rd = DWD.regionalRadar(lat: lat, lon: lon)
         async let al = DWD.warnings(lat: lat, lon: lon)
         async let ec = ECMWF.forecast(lat: lat, lon: lon)
         async let mIcon = ECMWF.model(lat: lat, lon: lon, model: "dwd_icon_seamless", days: 7)
@@ -291,6 +294,7 @@ final class WeatherStore: ObservableObject {
         let w = await al
         let e = await ec
         let r = await rd
+        let comparison = await regional
         guard !pendingRefresh else { return }
         let rendered = await Task.detached(priority: .userInitiated) {
             r.map(LocalRadar.make) ?? []
@@ -304,6 +308,7 @@ final class WeatherStore: ObservableObject {
             radarHistory = history
             UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: key)
         }
+        regionalRain = comparison
         localRadar = rendered
         radar = r
 
@@ -505,5 +510,36 @@ final class WeatherStore: ObservableObject {
               let p3 = hours.last(where: { $0.time <= now.addingTimeInterval(-3 * 3600) && $0.pressure != nil })?.pressure
         else { return nil }
         return p0 - p3
+    }
+}
+
+/// Open-Meteo liefert die Menge der jeweils vorangehenden Viertelstunde.
+struct RegionalRain {
+    let end: Date
+    let wet: [String]
+    let dry: [String]
+
+    static func fetch(lat: Double, lon: Double) async -> [RegionalRain] {
+        let models = [("icon_d2","DWD"), ("meteofrance_arome_france_hd","FR"),
+                      ("meteoswiss_icon_ch1","CH"), ("knmi_harmonie_arome_europe","KNMI")]
+        var c = URLComponents(string: "https://api.open-meteo.com/v1/forecast")!
+        c.queryItems = [.init(name:"latitude",value:String(lat)), .init(name:"longitude",value:String(lon)),
+                        .init(name:"minutely_15",value:"precipitation"), .init(name:"forecast_minutely_15",value:"10"),
+                        .init(name:"timeformat",value:"unixtime"), .init(name:"models",value:models.map { $0.0 }.joined(separator:","))]
+        struct Response: Decodable { let minutely_15: [String:[Double?]] }
+        guard let url = c.url, let (data,_) = try? await URLSession.shared.data(for: URLRequest(url:url,timeoutInterval:10)),
+              let values = try? JSONDecoder().decode(Response.self,from:data).minutely_15,
+              let times = values["time"] else { return [] }
+        return times.indices.compactMap { i in
+            guard let stamp = times[i] else { return nil }
+            var wet = [String](), dry = [String]()
+            for (key,name) in models {
+                guard let amounts = values["precipitation_"+key], i < amounts.count,
+                      let mm = amounts[i], mm >= 0 else { continue }
+                if mm * 4 >= Rain.limit { wet.append(name) } else { dry.append(name) }
+            }
+            guard wet.count + dry.count >= 2 else { return nil }
+            return RegionalRain(end:Date(timeIntervalSince1970:stamp),wet:wet,dry:dry)
+        }
     }
 }

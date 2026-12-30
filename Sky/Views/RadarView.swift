@@ -124,11 +124,16 @@ final class RainLayerView: UIView {
         raster.isHidden = local == nil
         vectors.isHidden = local == nil
         if let frame = local {
-            let origin = map.convert(frame.corners[0], toPointTo: self)
+            let top = map.convert(frame.corners[0], toPointTo: self)
+            let opposite = map.convert(frame.corners[2], toPointTo: self)
             let right = map.convert(frame.corners[3], toPointTo: self)
             let bottom = map.convert(frame.corners[1], toPointTo: self)
-            let matrix = CGAffineTransform(a: right.x-origin.x, b: right.y-origin.y,
-                                           c: bottom.x-origin.x, d: bottom.y-origin.y, tx: 0, ty: 0)
+            // Abweichung der vierten Ecke gleichmäßig auf alle vier Eckpunkte verteilen.
+            let dx = (opposite.x + top.x - right.x - bottom.x) / 4
+            let dy = (opposite.y + top.y - right.y - bottom.y) / 4
+            let origin = CGPoint(x: top.x-dx, y: top.y-dy)
+            let matrix = CGAffineTransform(a: right.x-top.x+2*dx, b: right.y-top.y+2*dy,
+                                           c: bottom.x-top.x+2*dx, d: bottom.y-top.y+2*dy, tx: 0, ty: 0)
             raster.position = origin
             raster.setAffineTransform(matrix)
             raster.borderWidth = 1/max(1,abs(matrix.a))
@@ -384,7 +389,7 @@ struct MapTab: View {
         let rain = rainState(pos, ts)
         let prediction = selected.map { $0.time > $0.issued } ?? rain.future
         ZStack(alignment: .top) {
-            RadarMap(center: store.coordinate, span: localMode ? 0.75 : 9,
+            RadarMap(center: store.coordinate, span: localMode ? 1.45 : 9,
                      showClouds: clouds, cloudRect: store.cloudRect, cloudImage: cloudImage(t),
                      centers: store.synoptic?.centers(at: t) ?? [],
                      mosaicRect: mosaic?.rect, detailRect: mosaic?.detailRect,
@@ -512,6 +517,21 @@ struct MapTab: View {
         return start + until + String(format: " · Spitze %.1f mm/h", w.peak)
     }
 
+    private func comparison(_ t: Date) -> RegionalRain? {
+        guard t >= clock.addingTimeInterval(-150) else { return nil }
+        return store.regionalRain.first { $0.end >= t && $0.end.timeIntervalSince(t) < 900 }
+    }
+
+    private func selectedRain(_ t: Date) -> String {
+        let stamp = Fmt.hm.string(from: t)
+        guard let point = store.nowcast.first(where: { abs($0.time.timeIntervalSince(t)) <= 150 }) else {
+            return stamp + " · Kein DWD-Wert am Ort"
+        }
+        let v = point.mmPerHour
+        let label = v < Rain.limit ? "Trocken" : v < 2.5 ? "Leichter Regen" : v < 10 ? "Mäßiger Regen" : "Starker Regen"
+        return stamp + " · " + label + (v >= Rain.limit ? " · " + Fmt.num(v, 1) + " mm/h" : "")
+    }
+
     private func quality(_ t: Date) -> String {
         guard let issued = store.localRadar.map(\.issued).max(), localMode else {
             guard let m = mosaic, let last = m.frames.last else { return "Keine Radarbilder" }
@@ -521,15 +541,27 @@ struct MapTab: View {
         let age = max(0,Int(clock.timeIntervalSince(issued)/60))
         let lead = t.timeIntervalSince(issued)/60
         let agreement = store.consensus?.hours.first { $0.time <= t && t.timeIntervalSince($0.time) < 3600 }
-        let split = agreement.map { $0.rainy > 0 && $0.rainy < $0.n } ?? false
+        let split = comparison(t).map { !$0.wet.isEmpty && !$0.dry.isEmpty }
+            ?? agreement.map { $0.rainy > 0 && $0.rainy < $0.n } ?? false
         let label = age > 15 ? "veraltet" : lead <= 0 ? "Messung" : lead > 60 || split ? "unsicher" : "Kurzfristprognose"
         return "DWD · Stand vor \(age) Min. · " + label + (split ? " · Modelle uneinig" : "")
+    }
+
+    private func modelSummary(_ vote: RegionalRain) -> String {
+        let count = vote.wet.count + vote.dry.count
+        let names = vote.wet.isEmpty ? "" : " · " + vote.wet.joined(separator: ", ")
+        return "15 Min. bis \(Fmt.hm.string(from: vote.end)) · \(vote.wet.count)/\(count) Modelle mit Regen" + names
     }
 
     private func panel(_ ts: [Date], t: Date, future: Bool) -> some View {
         VStack(spacing: 10) {
             VStack(spacing: 3) {
-                Text(outlook).font(.subheadline.weight(.semibold))
+                Text(selectedRain(t)).font(.subheadline.weight(.semibold))
+                Text(outlook).font(.caption)
+                if let vote = comparison(t) {
+                    Text(modelSummary(vote))
+                        .font(.caption2).foregroundStyle(Theme.dim)
+                }
                 if let frame = selected, frame.time > frame.issued,
                    let point = store.nowcast.first(where: { $0.time == frame.time }),
                    let rate = store.radarHistory.rate(lead: frame.time.timeIntervalSince(frame.issued), wet: point.mmPerHour >= Rain.limit) {
@@ -624,9 +656,14 @@ struct MapTab: View {
             HStack {
                 Text(Fmt.hm.string(from: ts[0]))
                 Spacer()
-                Text(Fmt.hm.string(from: clock)).fontWeight(.semibold).foregroundStyle(Theme.accent)
-                Spacer()
+
                 Text(Fmt.hm.string(from: ts[ts.count-1]))
+            }
+            .overlay {
+                GeometryReader { geo in
+                    Text("Jetzt").fontWeight(.semibold).foregroundStyle(Theme.accent)
+                        .position(x: geo.size.width * min(0.78, max(0.22, nowFrac)), y: geo.size.height / 2)
+                }
             }
             .font(.system(size: 12)).foregroundStyle(Theme.text2)
         }

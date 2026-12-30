@@ -86,8 +86,9 @@ extension Rain {
         func point(_ x: Int, _ y: Int) -> CGPoint {
             CGPoint(x: (Double(x)+0.5)/Double(w), y: (Double(y)+0.5)/Double(h))
         }
-        for y in stride(from: 9, to: h-9, by: 18) {
-            for x in stride(from: 9, to: w-9, by: 18) {
+        let step = max(18, min(h,w)/6)
+        for y in stride(from: 9, to: h-9, by: step) {
+            for x in stride(from: 9, to: w-9, by: step) {
                 var cells: [(Int, Int, Int)] = []
                 for j in y-6...y+6 {
                     for i in x-6...x+6 where a[j][i] >= 4 { cells.append((i,j,a[j][i])) }
