@@ -1,0 +1,107 @@
+name: Build IPA
+
+# Jeder Push auf main baut automatisch (öffentliches Repo → GitHub-Minuten kostenlos).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+
+      # Falls der Code als Sky.zip hochgeladen wurde: entpacken
+      - name: Quellcode vorbereiten
+        run: |
+          if [ -f Sky.zip ]; then
+            unzip -oq Sky.zip -d src
+            DIR=$(dirname "$(find src -maxdepth 3 -name Sky.xcodeproj -type d | head -1)")
+            echo "PROJ_DIR=$DIR" >> "$GITHUB_ENV"
+          else
+            echo "PROJ_DIR=." >> "$GITHUB_ENV"
+          fi
+
+      - name: Xcode-Version
+        run: |
+          if [ -d /Applications/Xcode_16.4.app ]; then sudo xcode-select -s /Applications/Xcode_16.4.app; fi
+          xcodebuild -version
+
+      - name: Selbsttest (DWD-Formate, Abgleich, Ampel)
+        working-directory: ${{ env.PROJ_DIR }}
+        run: |
+          xcrun swiftc -O Shared/Models.swift Shared/DWD.swift Shared/MOSMIX.swift Shared/Blend.swift Shared/Consensus.swift Tests/main.swift -o /tmp/selftest
+          /tmp/selftest Tests/Fixtures
+
+      - name: App bauen (unsigniert)
+        working-directory: ${{ env.PROJ_DIR }}
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Sky.xcodeproj \
+            -target Sky \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
+          # Nur weitermachen, wenn wirklich fehlerfrei gebaut wurde (sonst keine kaputte IPA veröffentlichen)
+          grep -q "BUILD SUCCEEDED" build.log
+          test -f build/Release-iphoneos/Sky.app/Sky
+
+      - name: Fehlerprotokoll hochladen
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build-log
+          path: ${{ env.PROJ_DIR }}/build.log
+
+      - name: IPA packen
+        working-directory: ${{ env.PROJ_DIR }}
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/Sky.app Payload/
+          # Ad-hoc-Signatur (erst Widget, dann App), damit Signier-Apps (ArcticSign) alles übernehmen
+          codesign --force --sign - --entitlements "$GITHUB_WORKSPACE/SkyWidget.entitlements" Payload/Sky.app/PlugIns/SkyWidget.appex
+          codesign --force --sign - --entitlements "$GITHUB_WORKSPACE/Sky.entitlements" Payload/Sky.app
+          zip -qry "$GITHUB_WORKSPACE/VeloSky.ipa" Payload
+
+      # 1. Direkt auf der Build-Seite unter „Artifacts“ herunterladbar
+      - name: IPA als Artifact anhängen
+        uses: actions/upload-artifact@v5
+        with:
+          name: VeloSky-IPA-Build-${{ github.run_number }}
+          path: VeloSky.ipa
+          retention-days: 30
+
+      # 2. Dauerhaft unter „Releases“ – fester Link für ArcticSign
+      - name: Als Release veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-gh-${{ github.run_number }}" VeloSky.ipa \
+            --repo "${{ github.repository }}" \
+            --title "Velo Sky Build ${{ github.run_number }}" \
+            --target "$GITHUB_SHA" \
+            --notes "Automatisch gebaut aus ${GITHUB_SHA::7}" \
+            --latest
+
+      - name: Download-Link anzeigen
+        run: |
+          {
+            echo "## ✅ Velo Sky Build ${{ github.run_number }} ist fertig"
+            echo ""
+            echo "**[⬇︎ VeloSky.ipa herunterladen](https://github.com/${{ github.repository }}/releases/latest/download/VeloSky.ipa)**"
+            echo ""
+            echo "Fester Link für ArcticSign: \`https://github.com/${{ github.repository }}/releases/latest/download/VeloSky.ipa\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,1 @@
+{"radar": [{"timestamp": "2026-12-23T19:00:00+00:00", "source": "x", "precipitation_5": "eJwFwbcBgCAAALCgTKBOIExS/j/ShOBwipLscnsU1avpPsO0bD8R+AFV"}], "geometry": {"type": "Polygon", "coordinates": [[13.37974, 52.53475], [13.38117, 52.50954], [13.41881, 52.51049], [13.41741, 52.5357]]}, "bbox": [10, 20, 13, 24], "latlon_position": {"x": 2.3, "y": 1.7}}
