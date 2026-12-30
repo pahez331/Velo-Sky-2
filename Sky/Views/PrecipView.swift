@@ -218,16 +218,26 @@ struct ModernBars: View {
             }
             // Beschriftung unter den Säulen – frei positioniert, damit sie nicht in schmale Spalten gequetscht wird
             GeometryReader { g in
-                let w = (g.size.width - spacing * CGFloat(max(0, items.count - 1))) / CGFloat(max(1, items.count))
-                ForEach(items.filter { $0.label != nil }) { it in
-                    Text(it.label ?? "")
-                        .font(.system(size: 12, weight: it.id == 0 ? .semibold : .regular))
-                        .foregroundStyle(it.id == 0 ? Theme.accent : Theme.text2)
-                        .fixedSize()
-                        .position(x: min(max(CGFloat(it.id) * (w + spacing) + w / 2, 18), g.size.width - 18), y: 8)
-                }
+                axisLabels(width: g.size.width)
             }
             .frame(height: 16)
+        }
+    }
+
+    private func axisLabels(width: CGFloat) -> some View {
+        let gaps: CGFloat = spacing * CGFloat(max(0, items.count - 1))
+        let column: CGFloat = (width - gaps) / CGFloat(max(1, items.count))
+        let labels: [Item] = items.filter { $0.label != nil }
+        return ForEach(labels) { item in
+            let center: CGFloat = CGFloat(item.id) * (column + spacing) + column / 2
+            let x: CGFloat = min(max(center, 18), width - 18)
+            let weight: Font.Weight = item.id == 0 ? .semibold : .regular
+            let color: Color = item.id == 0 ? Theme.accent : Theme.text2
+            Text(item.label ?? "")
+                .font(.system(size: 12, weight: weight))
+                .foregroundStyle(color)
+                .fixedSize()
+                .position(x: x, y: 8)
         }
     }
 
