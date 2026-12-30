@@ -216,6 +216,7 @@ enum DWD {
     }
     private struct Frame: Decodable {
         let timestamp: String
+        let source: String?
         let precipitation_5: Payload?
     }
     private enum Payload: Decodable {
@@ -248,7 +249,7 @@ enum DWD {
             .init(name: "last_date", value: Fmt.iso.string(from: now.addingTimeInterval(125 * 60)))
         ], timeout: 40)
         let r = try parseRadar(data, keepGrids: keepGrids)
-        if r.frames.isEmpty && packed { return try await radar(lat: lat, lon: lon, distance: min(distance, 40000), packed: false) }
+        if r.frames.isEmpty && packed { return try await radar(lat: lat, lon: lon, distance: min(distance, 40000), packed: false, keepGrids: keepGrids) }
         return r
     }
 
@@ -273,7 +274,8 @@ enum DWD {
                 grid = g
             }
             guard !grid.isEmpty else { continue }
-            frames.append(RadarFrame(time: t, grid: keepGrids ? grid : []))
+            let issued = f.source?.components(separatedBy: "::").last.flatMap { Fmt.parse($0) }
+            frames.append(RadarFrame(time: t, grid: keepGrids ? grid : [], issued: issued))
         }
         frames.sort { $0.time < $1.time }
         return RadarData(frames: frames, corners: corners, point: point)
@@ -390,6 +392,7 @@ struct RadarFrame: Identifiable {
     var id: Date { time }
     let time: Date
     let grid: [[Int]]          // 0,01 mm pro 5 Min., Zeile 0 = Norden
+    var issued: Date? = nil
 }
 
 struct RadarData {
@@ -399,10 +402,10 @@ struct RadarData {
 
     /// Niederschlag direkt über dem Ort (3×3 km gemittelt), mm/h
     var nowcast: [NowcastPoint] {
-        frames.map { f in
+        frames.compactMap { f in
             let rows = f.grid.count
             let cols = f.grid.first?.count ?? 0
-            guard rows > 0, cols > 0 else { return NowcastPoint(time: f.time, mmPerHour: 0) }
+            guard rows > 0, cols > 0 else { return nil }
             let cy = min(rows - 1, max(0, point?.y ?? rows / 2))
             let cx = min(cols - 1, max(0, point?.x ?? cols / 2))
             var sum = 0.0, n = 0.0
@@ -410,9 +413,10 @@ struct RadarData {
                 let row = f.grid[y]
                 let lo = max(0, cx - 1), hi = min(row.count - 1, cx + 1)
                 guard hi >= lo else { continue }
-                for x in lo...hi { sum += Double(max(0, row[x])); n += 1 }
+                for x in lo...hi where row[x] >= 0 { sum += Double(row[x]); n += 1 }
             }
-            return NowcastPoint(time: f.time, mmPerHour: n > 0 ? sum / n / 100 * 12 : 0)
+            guard n > 0 else { return nil }
+            return NowcastPoint(time: f.time, mmPerHour: sum / n / 100 * 12)
         }
     }
 

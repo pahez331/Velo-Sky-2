@@ -2,6 +2,22 @@ import Foundation
 
 /// Eine Regel für „Regen“ in der ganzen App (Balken, stündlich, Matrix, Widgets, Live-Aktivität, Mitteilungen)
 enum Rain {
+    // Ein Zeitintervall Toleranz für einen knapp verschobenen Schauer.
+    static func skill(_ observed: [Bool], _ forecast: [Bool]) -> Double {
+        guard !observed.isEmpty, observed.count == forecast.count else { return 0 }
+        var pending = Set(forecast.indices.filter { forecast[$0] })
+        let events = observed.indices.filter { observed[$0] }
+        let total = events.count + pending.count
+        guard total > 0 else { return 1 }
+        var hits = 0.0
+        let misses = events.filter { pending.remove($0) == nil }
+        hits = Double(events.count - misses.count)
+        for i in misses {
+            if pending.remove(i-1) != nil || pending.remove(i+1) != nil { hits += 0.7 }
+        }
+        return 2 * hits / Double(total)
+    }
+
     /// Ab hier zählt es als Regen (mm/h). Darunter: trocken – kein Balken, keine Mitteilung.
     static let limit = 0.1
     /// So viel wird mindestens als Stundenmenge angezeigt, wenn das Radar Regen sieht („<0,1“)
@@ -18,7 +34,8 @@ enum Blend {
             let end = h.time.addingTimeInterval(3600)
             let pts = nowcast.filter { $0.time >= h.time && $0.time < end }
             // nur Stunden, die mindestens zur Hälfte vom Radar abgedeckt sind (12 Werte je Stunde)
-            guard pts.count >= 6 else { return h }
+            guard h.source != .observed, pts.count >= 6 else { return h }
+            guard pts.count >= 11 || pts.contains(where: { $0.mmPerHour >= Rain.limit }) else { return h }
             var b = h
             let mean = pts.map(\.mmPerHour).reduce(0, +) / Double(pts.count)
             let wet = pts.contains { $0.mmPerHour >= Rain.limit }

@@ -49,10 +49,17 @@ enum RainViewer {
         return (Int((lon + 180) / 360 * n), Int((1 - log(tan(r) + 1 / cos(r)) / .pi) / 2 * n))
     }
 
+    private static let tiles: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 4
+        config.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 96 << 20, diskPath: "RainTiles")
+        return URLSession(configuration: config)
+    }()
+
     static func tileData(_ host: String, _ f: Frame, x: Int, y: Int, z: Int = RainViewer.z) async -> CGImage? {
         guard let u = URL(string: "\(host)\(f.path)/256/\(z)/\(x)/\(y)/2/1_1.png") else { return nil }
-        var req = URLRequest(url: u); req.timeoutInterval = 20
-        guard let res = try? await URLSession.shared.data(for: req),
+        var req = URLRequest(url: u); req.timeoutInterval = 20; req.cachePolicy = .returnCacheDataElseLoad
+        guard let res = try? await tiles.data(for: req),
               (res.1 as? HTTPURLResponse)?.statusCode == 200,
               let src = CGImageSourceCreateWithData(res.0 as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(src, 0, nil)
@@ -122,12 +129,13 @@ struct RainMosaic {
             for await (fi, k, img) in g { if let img { acc[fi][k] = img } }
             return idx.past.enumerated().map { RainMosaicFrame(time: $0.element.time, tiles: acc[$0.offset]) }
         }
-        let usable = frames.filter { $0.tiles.count >= RainViewer.cols * RainViewer.rows / 2 }
+        let centerKey = (t.y - y0) * RainViewer.cols + t.x - x0
+        let usable = frames.filter { $0.tiles[centerKey] != nil && $0.tiles.count >= RainViewer.cols * RainViewer.rows / 2 }
         guard let last = usable.last else { return nil }
 
         // Ersatz wie in der Web-App: Windschätzung (Wind kommt aus windFrom → Zug nach +180°)
-        let sp = max(20, windKmh * 1.35), br = (windFrom + 180) * .pi / 180
-        let fallback: (east: Double, north: Double) = steering ?? (east: sp * sin(br), north: sp * cos(br))
+        let sp = max(0, windKmh * 1.35), br = (windFrom + 180) * .pi / 180
+        let fallback: (east: Double, north: Double) = (east: sp * sin(br), north: sp * cos(br))
         var m = RainMosaic(x0: x0, y0: y0, frames: usable, east: fallback.east, north: fallback.north, measured: false)
         m.motionSource = steering == nil ? "Bodenwind" : "Höhenwind 700 hPa"
 
@@ -243,8 +251,9 @@ enum Motion {
         let scored: [Cand] = cands.map { c in
             var c = c
             if fut.isEmpty { c.score = c.prior } else {
-                let hits = fut.filter { wet(c.v, $0.time.timeIntervalSince(last.time) / 60) == ($0.mmPerHour >= Rain.limit) }.count
-                c.score = Double(hits) / Double(fut.count) + c.prior
+                let expected = fut.map { $0.mmPerHour >= Rain.limit }
+                let predicted = fut.map { wet(c.v, $0.time.timeIntervalSince(last.time) / 60) }
+                c.score = Rain.skill(expected, predicted) + c.prior
             }
             return c
         }
@@ -266,7 +275,7 @@ enum Motion {
             } }
             return true
         }
-        guard ok, loaded >= 5 else { return nil }
+        guard ok, loaded == 9 else { return nil }
         var out = [Float](repeating: 0, count: size * size)
         var rain = 0
         for i in 0..<(size * size) {

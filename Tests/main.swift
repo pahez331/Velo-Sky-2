@@ -49,6 +49,9 @@ if let kml = MOSMIX.unzipFirst(load("mosmix.kmz")) {
 check(Sun.elevation(lat: 48.14, lon: 11.58, date: Fmt.iso.date(from: "2026-06-21T11:30:00Z")!) > 60, "Sonnenstand Mittag Sommer")
 check(Sun.isNight(lat: 48.14, lon: 11.58, date: Fmt.iso.date(from: "2026-12-23T21:00:00Z")!), "Sonnenstand Nacht Winter")
 
+check(Rain.skill([true,false], [false,true]) > Rain.skill([true,false], [false,false]), "Schauer mit Zeitversatz")
+let missingRadar = RadarData(frames: [RadarFrame(time: Date(), grid: [[-1]])], corners: [], point: nil)
+check(missingRadar.nowcast.isEmpty, "Fehlendes Raster ist kein Trockenwert")
 // Abgleich Stundenvorhersage ↔ Radar
 do {
     let t0 = Fmt.iso.date(from: "2026-12-25T09:00:00Z")!
